@@ -76,6 +76,8 @@ The tank dimensions, the usage history and the refill data do not change. Change
 
 If a price sensor is configured, its value is captured **on each refill event** and used for all subsequent cost calculations. This lets you track costs at the price you actually paid. The captured price persists across restarts.
 
+Before the first refill event, there is no captured price. The cost sensors then use the live value of the price sensor. They change to the captured price at the first refill.
+
 When no price sensor is configured (or the sensor is unavailable at refill time), the manual **price per litre** value is used as the fallback.
 
 ## Contributing

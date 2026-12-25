@@ -318,7 +318,8 @@ class TestPriceSensorCapture:
         for key in ("daily", "weekly", "monthly", "yearly"):
             assert sensors[f"{key}_cost"]._price_per_litre == 0.55
 
-    def test_non_refill_does_not_update_price(self):
+    def test_non_refill_does_not_capture_price(self):
+        """A reading that is not a refill does not keep the price as the refill price."""
         tracker, sensors = _make_sensors(price=0.55, price_sensor_id="sensor.oil_price")
         tracker.hass = _make_fake_hass("0.72")
 
@@ -329,6 +330,66 @@ class TestPriceSensorCapture:
             tracker.update_usage(490.0)  # consumption, not refill
 
         assert tracker._sensor_price is None
+
+    def test_live_price_used_before_first_refill(self):
+        """With no captured refill price, the cost sensors use the live price."""
+        tracker, sensors = _make_sensors(price=0.55, price_sensor_id="sensor.oil_price")
+        tracker.hass = _make_fake_hass("0.86")
+
+        with patch("custom_components.tankfill.sensor.dt_util") as mock_dt:
+            mock_dt.now.return_value = _fake_now(days_ago=1)
+            tracker.update_usage(500.0)
+            mock_dt.now.return_value = _fake_now()
+            tracker.update_usage(490.0)  # 10 L used
+
+        for key in ("daily", "weekly", "monthly", "yearly"):
+            assert sensors[f"{key}_cost"]._price_per_litre == 0.86
+        assert sensors["weekly_cost"]._attr_native_value == pytest.approx(8.6)
+
+    def test_live_price_follows_price_sensor_before_first_refill(self):
+        """Before the first refill, a new live price applies on the next reading."""
+        tracker, sensors = _make_sensors(price=0.55, price_sensor_id="sensor.oil_price")
+        tracker.hass = _make_fake_hass("0.86")
+
+        with patch("custom_components.tankfill.sensor.dt_util") as mock_dt:
+            mock_dt.now.return_value = _fake_now(days_ago=1)
+            tracker.update_usage(500.0)
+            tracker.hass = _make_fake_hass("0.80")
+            mock_dt.now.return_value = _fake_now()
+            tracker.update_usage(490.0)
+
+        for key in ("daily", "weekly", "monthly", "yearly"):
+            assert sensors[f"{key}_cost"]._price_per_litre == 0.80
+
+    def test_captured_refill_price_wins_over_live_price(self):
+        """After a refill captures a price, a new live price does not change the costs."""
+        tracker, sensors = _make_sensors(price=0.55, price_sensor_id="sensor.oil_price")
+        tracker.hass = _make_fake_hass("0.72")
+
+        with patch("custom_components.tankfill.sensor.dt_util") as mock_dt:
+            mock_dt.now.return_value = _fake_now(days_ago=2)
+            tracker.update_usage(400.0)
+            mock_dt.now.return_value = _fake_now(days_ago=1)
+            tracker.update_usage(600.0)  # refill at 0.72
+            tracker.hass = _make_fake_hass("0.90")
+            mock_dt.now.return_value = _fake_now()
+            tracker.update_usage(590.0)
+
+        assert tracker._sensor_price == 0.72
+        for key in ("daily", "weekly", "monthly", "yearly"):
+            assert sensors[f"{key}_cost"]._price_per_litre == 0.72
+
+    def test_manual_price_when_live_price_unavailable(self):
+        """With no captured price and no valid live price, the manual price stays."""
+        tracker, sensors = _make_sensors(price=0.55, price_sensor_id="sensor.oil_price")
+        tracker.hass = _make_fake_hass("unavailable")
+
+        with patch("custom_components.tankfill.sensor.dt_util") as mock_dt:
+            mock_dt.now.return_value = _fake_now(days_ago=1)
+            tracker.update_usage(500.0)
+            mock_dt.now.return_value = _fake_now()
+            tracker.update_usage(490.0)
+
         for key in ("daily", "weekly", "monthly", "yearly"):
             assert sensors[f"{key}_cost"]._price_per_litre == 0.55
 
@@ -377,3 +438,49 @@ class TestPriceSensorCapture:
             tracker.update_usage(600.0)  # refill
 
         assert tracker._sensor_price == 0.68
+
+
+class TestStateWriteBeforeAdd:
+    """Test that a sensor does not write its state before Home Assistant adds it."""
+
+    def _sensor_that_fails_on_write(self):
+        sensor = TankPeriodUsageSensor(FakeConfigEntry(), "weekly_usage", "oil_weekly_usage")
+
+        def _fail():
+            raise RuntimeError("Attribute hass is None")
+
+        sensor.async_write_ha_state = _fail
+        return sensor
+
+    def test_set_value_before_add_keeps_value_and_does_not_raise(self):
+        sensor = self._sensor_that_fails_on_write()
+        sensor.hass = None
+        sensor.set_value(12.34)
+        assert sensor._attr_native_value == 12.3
+
+    def test_set_value_after_add_writes_state(self):
+        sensor = TankPeriodUsageSensor(FakeConfigEntry(), "weekly_usage", "oil_weekly_usage")
+        writes = []
+        sensor.async_write_ha_state = lambda: writes.append(True)
+        sensor.hass = MagicMock()
+        sensor.set_value(5.0)
+        assert writes == [True]
+
+    def test_tracker_recalculate_before_dependents_added(self):
+        """The tracker can push values to dependents that Home Assistant has not added."""
+        tracker, sensors = _make_sensors()
+        tracker.hass = MagicMock()
+        for key in ("weekly", "monthly", "yearly", "daily_cost", "weekly_cost", "refill"):
+            sensor = sensors[key]
+            sensor.hass = None
+            sensor.async_write_ha_state = lambda: (_ for _ in ()).throw(
+                RuntimeError("Attribute hass is None")
+            )
+
+        with patch("custom_components.tankfill.sensor.dt_util") as mock_dt:
+            mock_dt.now.return_value = _fake_now(days_ago=1)
+            tracker.update_usage(500.0)
+            mock_dt.now.return_value = _fake_now()
+            tracker.update_usage(490.0)
+
+        assert sensors["weekly"]._attr_native_value == 10.0

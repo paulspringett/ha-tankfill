@@ -159,6 +159,19 @@ class TankFillBaseSensor(SensorEntity):
             manufacturer="Tank Fill",
         )
 
+    @callback
+    def _async_write_state(self) -> None:
+        """Write the state when Home Assistant has added the entity.
+
+        The tracker sensor can push a value to a dependent sensor before Home
+        Assistant adds that sensor. Home Assistant then has no hass object for
+        the sensor, and async_write_ha_state raises an error. Home Assistant
+        writes the state of a new entity when it adds it, so the value is kept.
+        """
+        if getattr(self, "hass", None) is None:
+            return
+        self.async_write_ha_state()
+
 
 class TankOilDepthSensor(TankFillBaseSensor):
     """Sensor for oil depth in cm."""
@@ -178,13 +191,15 @@ class TankOilDepthSensor(TankFillBaseSensor):
     def update_depth(self, depth: float) -> None:
         """Update the oil depth value."""
         self._attr_native_value = round(max(depth, 0.0), 1)
-        self.async_write_ha_state()
+        self._async_write_state()
 
 
 class TankVolumeSensor(TankFillBaseSensor):
     """Sensor for current oil volume in litres."""
 
-    _attr_device_class = SensorDeviceClass.VOLUME
+    # VOLUME_STORAGE is the device class for a stored volume that can go up or down.
+    # Home Assistant does not accept the "measurement" state class with VOLUME.
+    _attr_device_class = SensorDeviceClass.VOLUME_STORAGE
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_native_unit_of_measurement = UnitOfVolume.LITERS
     _attr_suggested_display_precision = 0
@@ -203,7 +218,7 @@ class TankVolumeSensor(TankFillBaseSensor):
     def update_volume(self, volume: float) -> None:
         """Update the volume value."""
         self._attr_native_value = round(volume, 1)
-        self.async_write_ha_state()
+        self._async_write_state()
 
 
 class TankFillPercentageSensor(TankFillBaseSensor):
@@ -230,7 +245,7 @@ class TankFillPercentageSensor(TankFillBaseSensor):
             self._attr_native_value = round(volume / max_vol * 100, 1)
         else:
             self._attr_native_value = 0
-        self.async_write_ha_state()
+        self._async_write_state()
 
 
 class TankLastRefillSensor(TankFillBaseSensor):
@@ -253,7 +268,7 @@ class TankLastRefillSensor(TankFillBaseSensor):
             "volume_after": refill_info["volume_after"],
             "litres_added": refill_info["litres_added"],
         }
-        self.async_write_ha_state()
+        self._async_write_state()
 
 
 class UsageStoredData(SensorExtraStoredData):
@@ -302,7 +317,8 @@ class TankUsageTrackerSensor(TankFillBaseSensor, RestoreSensor):
     Owns the UsageHistory and pushes values to dependent usage and cost sensors.
     """
 
-    _attr_device_class = SensorDeviceClass.VOLUME
+    # A rolling average can go up or down, so it uses VOLUME_STORAGE, not VOLUME.
+    _attr_device_class = SensorDeviceClass.VOLUME_STORAGE
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_native_unit_of_measurement = UnitOfVolume.LITERS
     _attr_suggested_display_precision = 1
@@ -371,21 +387,46 @@ class TankUsageTrackerSensor(TankFillBaseSensor, RestoreSensor):
                 self._capture_price_from_sensor()
         self._recalculate()
 
-    def _capture_price_from_sensor(self) -> None:
-        """Read the price sensor and update cost sensors if valid."""
+    def _read_price_sensor(self) -> float | None:
+        """Return the price from the price sensor, or None if there is no valid price."""
+        if self._price_sensor_id is None or getattr(self, "hass", None) is None:
+            return None
         state = self.hass.states.get(self._price_sensor_id)
         if state is None or state.state in ("unknown", "unavailable"):
-            return
+            return None
         try:
-            price = float(state.state)
+            return float(state.state)
         except (ValueError, TypeError):
-            return
-        self._sensor_price = price
+            return None
+
+    def _set_cost_price(self, price: float) -> None:
+        """Set the price per litre on all cost sensors."""
         for cost_sensor in self._cost_sensors.values():
             cost_sensor.update_price(price)
 
+    def _capture_price_from_sensor(self) -> None:
+        """Keep the price from the price sensor as the price of the last refill."""
+        price = self._read_price_sensor()
+        if price is None:
+            return
+        self._sensor_price = price
+        self._set_cost_price(price)
+
+    def _apply_live_price(self) -> None:
+        """Use the live price until a refill captures a price.
+
+        Without this, the cost sensors use the manual price until the first
+        refill, also when a price sensor is configured.
+        """
+        if self._sensor_price is not None:
+            return
+        price = self._read_price_sensor()
+        if price is not None:
+            self._set_cost_price(price)
+
     def _recalculate(self) -> None:
         """Recalculate all rolling-window values and push to dependents."""
+        self._apply_live_price()
         now = dt_util.now()
         weekly = self._history.usage_since(now - timedelta(days=7))
         monthly = self._history.usage_since(now - timedelta(days=30))
@@ -394,7 +435,7 @@ class TankUsageTrackerSensor(TankFillBaseSensor, RestoreSensor):
 
         # Own value: avg daily usage
         self._attr_native_value = round(avg_daily, 1)
-        self.async_write_ha_state()
+        self._async_write_state()
 
         # Push to usage sensors
         self._usage_sensors["weekly"].set_value(weekly)
@@ -411,7 +452,8 @@ class TankUsageTrackerSensor(TankFillBaseSensor, RestoreSensor):
 class TankPeriodUsageSensor(TankFillBaseSensor):
     """Sensor for usage over a rolling period (weekly/monthly/yearly)."""
 
-    _attr_device_class = SensorDeviceClass.VOLUME
+    # A rolling-window total can go up or down, so it uses VOLUME_STORAGE, not VOLUME.
+    _attr_device_class = SensorDeviceClass.VOLUME_STORAGE
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_native_unit_of_measurement = UnitOfVolume.LITERS
     _attr_suggested_display_precision = 1
@@ -428,13 +470,15 @@ class TankPeriodUsageSensor(TankFillBaseSensor):
     def set_value(self, usage: float) -> None:
         """Update the usage value."""
         self._attr_native_value = round(usage, 1)
-        self.async_write_ha_state()
+        self._async_write_state()
 
 
 class TankPeriodCostSensor(TankFillBaseSensor):
     """Sensor for cost over a rolling period."""
 
-    _attr_device_class = SensorDeviceClass.MONETARY
+    # Home Assistant accepts only the "total" state class with MONETARY. A rolling-window
+    # cost can go up or down, so the sensor has no device class. It keeps the
+    # "measurement" state class, so the long-term statistics continue.
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_native_unit_of_measurement = "GBP"
     _attr_suggested_display_precision = 2
@@ -460,4 +504,4 @@ class TankPeriodCostSensor(TankFillBaseSensor):
     def set_value(self, usage: float) -> None:
         """Update the cost value based on usage."""
         self._attr_native_value = round(usage * self._price_per_litre, 2)
-        self.async_write_ha_state()
+        self._async_write_state()
