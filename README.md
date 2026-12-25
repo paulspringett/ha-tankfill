@@ -62,6 +62,16 @@ You need an existing Home Assistant sensor entity that reports the **distance fr
 
 Tank dimensions are fixed after setup. To change the price per litre or price sensor later, go to the integration's **Configure** option.
 
+### Change the depth sensor
+
+A new sensor, or a sensor that you pair again, can have a new entity ID. To use a different depth sensor:
+
+1. Go to **Settings > Devices & Services > Tank Fill**.
+2. Open the menu of the entry and select **Reconfigure**.
+3. Select the new depth sensor.
+
+The tank dimensions, the usage history and the refill data do not change. Change the sensor when the two sensors show approximately the same distance. A large difference between the two readings can show as usage or as a refill.
+
 ### Price sensor
 
 If a price sensor is configured, its value is captured **on each refill event** and used for all subsequent cost calculations. This lets you track costs at the price you actually paid. The captured price persists across restarts.

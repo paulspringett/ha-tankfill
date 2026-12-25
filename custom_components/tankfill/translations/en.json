@@ -18,7 +18,20 @@
           "price_per_litre": "Cost of heating oil per litre in GBP.",
           "price_sensor": "Optional sensor providing a live price per litre. When set, the price is captured on each refill event."
         }
+      },
+      "reconfigure": {
+        "title": "Change the depth sensor",
+        "description": "Select a different depth sensor. The tank dimensions and the usage history do not change.",
+        "data": {
+          "depth_sensor": "Depth sensor"
+        },
+        "data_description": {
+          "depth_sensor": "Sensor entity that reports the distance from the top of the tank to the oil surface, in cm."
+        }
       }
+    },
+    "abort": {
+      "reconfigure_successful": "The depth sensor is changed."
     }
   },
   "options": {

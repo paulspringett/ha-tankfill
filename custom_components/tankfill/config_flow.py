@@ -101,6 +101,38 @@ class TankFillConfigFlow(ConfigFlow, domain=DOMAIN):
             ),
         )
 
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Change the depth sensor of an existing entry.
+
+        The tank dimensions do not change, so the stored usage history stays valid.
+        The update listener in __init__.py reloads the entry after the update.
+        """
+        entry = self._get_reconfigure_entry()
+
+        if user_input is not None:
+            self.hass.config_entries.async_update_entry(
+                entry,
+                data={
+                    **entry.data,
+                    CONF_DEPTH_SENSOR: user_input[CONF_DEPTH_SENSOR],
+                },
+            )
+            return self.async_abort(reason="reconfigure_successful")
+
+        return self.async_show_form(
+            step_id="reconfigure",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_DEPTH_SENSOR,
+                        default=entry.data[CONF_DEPTH_SENSOR],
+                    ): EntitySelector(EntitySelectorConfig(domain="sensor")),
+                }
+            ),
+        )
+
     @staticmethod
     def async_get_options_flow(
         config_entry: ConfigEntry,
