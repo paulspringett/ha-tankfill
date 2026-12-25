@@ -87,6 +87,11 @@
       "oil_last_refill": {
         "name": "Last Refill"
       }
+    },
+    "button": {
+      "reset_history": {
+        "name": "Reset usage history"
+      }
     }
   }
 }

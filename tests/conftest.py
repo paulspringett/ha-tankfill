@@ -8,10 +8,12 @@ from unittest.mock import MagicMock
 _HA_MODULES = [
     "homeassistant",
     "homeassistant.components",
+    "homeassistant.components.button",
     "homeassistant.components.sensor",
     "homeassistant.config_entries",
     "homeassistant.const",
     "homeassistant.core",
+    "homeassistant.exceptions",
     "homeassistant.helpers",
     "homeassistant.helpers.device_registry",
     "homeassistant.helpers.entity_platform",
@@ -77,3 +79,9 @@ sys.modules["homeassistant.core"].HomeAssistant = MagicMock()
 
 # homeassistant.helpers
 sys.modules["homeassistant.helpers.device_registry"].DeviceInfo = dict
+
+# homeassistant.components.button and homeassistant.exceptions
+sys.modules["homeassistant.components.button"].ButtonEntity = type("ButtonEntity", (), {})
+sys.modules["homeassistant.exceptions"].HomeAssistantError = type(
+    "HomeAssistantError", (Exception,), {}
+)

@@ -195,3 +195,47 @@ class TestSerialization:
         assert "t" in data[0]
         assert "v" in data[0]
         assert data[0]["v"] == 500.0
+
+
+class TestStartPoint:
+    """Test readings that are start points."""
+
+    def test_start_point_does_not_count_as_usage(self):
+        h = UsageHistory()
+        h.add_reading(_dt(days_ago=2), 330.0)
+        h.add_reading(_dt(days_ago=1), 151.0, start_point=True)
+        assert h.usage_since(_dt(days_ago=7)) == 0.0
+
+    def test_usage_after_start_point_counts(self):
+        h = UsageHistory()
+        h.add_reading(_dt(days_ago=3), 330.0)
+        h.add_reading(_dt(days_ago=2), 151.0, start_point=True)
+        h.add_reading(_dt(days_ago=1), 145.0)
+        assert h.usage_since(_dt(days_ago=7)) == pytest.approx(6.0)
+
+    def test_usage_before_start_point_still_counts(self):
+        h = UsageHistory()
+        h.add_reading(_dt(days_ago=4), 340.0)
+        h.add_reading(_dt(days_ago=3), 330.0)
+        h.add_reading(_dt(days_ago=2), 151.0, start_point=True)
+        assert h.usage_since(_dt(days_ago=7)) == pytest.approx(10.0)
+
+    def test_start_point_is_not_a_refill(self):
+        h = UsageHistory()
+        h.add_reading(_dt(days_ago=2), 100.0)
+        assert h.add_reading(_dt(days_ago=1), 900.0, start_point=True) is None
+
+    def test_start_point_round_trip(self):
+        h = UsageHistory()
+        h.add_reading(_dt(days_ago=2), 330.0)
+        h.add_reading(_dt(days_ago=1), 151.0, start_point=True)
+        data = h.as_list()
+        assert "s" not in data[0]
+        assert data[1]["s"] is True
+        restored = UsageHistory.from_list(data)
+        assert restored.usage_since(_dt(days_ago=7)) == 0.0
+
+    def test_old_data_without_start_points_loads(self):
+        data = [{"t": _dt(days_ago=2).isoformat(), "v": 330.0},
+                {"t": _dt(days_ago=1).isoformat(), "v": 320.0}]
+        assert UsageHistory.from_list(data).usage_since(_dt(days_ago=7)) == pytest.approx(10.0)

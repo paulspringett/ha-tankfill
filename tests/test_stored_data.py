@@ -153,3 +153,16 @@ class TestUsageStoredData:
 
         assert restored is not None
         assert restored.sensor_price is None
+
+    def test_round_trip_with_depth_sensor(self):
+        data = UsageStoredData(
+            super_data=_make_super_data(),
+            readings=[],
+            depth_sensor="sensor.new_depth",
+        )
+        restored = UsageStoredData.from_dict(data.as_dict())
+        assert restored.depth_sensor == "sensor.new_depth"
+
+    def test_from_dict_defaults_depth_sensor_none(self):
+        restored = UsageStoredData.from_dict({"native_value": 1.0, "readings": []})
+        assert restored.depth_sensor is None

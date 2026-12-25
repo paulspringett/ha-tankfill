@@ -78,7 +78,11 @@ async def async_setup_entry(
         },
         refill_sensor=last_refill_sensor,
         price_sensor_id=price_sensor_id,
+        depth_sensor_id=depth_sensor_id,
     )
+
+    # The reset button in button.py finds the tracker here.
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = tracker
 
     async_add_entities(
         [
@@ -260,6 +264,13 @@ class TankLastRefillSensor(TankFillBaseSensor):
         self._attr_unique_id = f"{entry.entry_id}_last_refill"
 
     @callback
+    def clear_refill(self) -> None:
+        """Remove the last refill."""
+        self._attr_native_value = None
+        self._attr_extra_state_attributes = {}
+        self._async_write_state()
+
+    @callback
     def set_refill(self, refill_info: dict) -> None:
         """Update from a refill detection dict."""
         self._attr_native_value = datetime.fromisoformat(refill_info["timestamp"])
@@ -280,6 +291,7 @@ class UsageStoredData(SensorExtraStoredData):
         readings: list[dict[str, str | float]],
         last_refill: dict | None = None,
         sensor_price: float | None = None,
+        depth_sensor: str | None = None,
     ) -> None:
         """Initialise stored data."""
         super().__init__(
@@ -288,6 +300,7 @@ class UsageStoredData(SensorExtraStoredData):
         self.readings = readings
         self.last_refill = last_refill
         self.sensor_price = sensor_price
+        self.depth_sensor = depth_sensor
 
     def as_dict(self) -> dict[str, Any]:
         """Return a dict representation of the stored data."""
@@ -295,6 +308,7 @@ class UsageStoredData(SensorExtraStoredData):
         data["readings"] = self.readings
         data["last_refill"] = self.last_refill
         data["sensor_price"] = self.sensor_price
+        data["depth_sensor"] = self.depth_sensor
         return data
 
     @classmethod
@@ -308,6 +322,7 @@ class UsageStoredData(SensorExtraStoredData):
             readings=restored.get("readings", []),
             last_refill=restored.get("last_refill"),
             sensor_price=restored.get("sensor_price"),
+            depth_sensor=restored.get("depth_sensor"),
         )
 
 
@@ -331,6 +346,7 @@ class TankUsageTrackerSensor(TankFillBaseSensor, RestoreSensor):
         cost_sensors: dict[str, TankPeriodCostSensor],
         refill_sensor: TankLastRefillSensor | None = None,
         price_sensor_id: str | None = None,
+        depth_sensor_id: str | None = None,
     ) -> None:
         """Initialise the usage tracker sensor."""
         super().__init__(entry)
@@ -342,6 +358,10 @@ class TankUsageTrackerSensor(TankFillBaseSensor, RestoreSensor):
         self._price_sensor_id = price_sensor_id
         self._sensor_price: float | None = None
         self._last_refill: dict | None = None
+        self._depth_sensor_id = depth_sensor_id
+        self._last_volume: float | None = None
+        # True when the depth sensor changed. The next reading is then a start point.
+        self._start_point_pending = False
 
     @property
     def extra_restore_state_data(self) -> UsageStoredData:
@@ -351,6 +371,7 @@ class TankUsageTrackerSensor(TankFillBaseSensor, RestoreSensor):
             readings=self._history.as_list(),
             last_refill=self._last_refill,
             sensor_price=self._sensor_price,
+            depth_sensor=self._depth_sensor_id,
         )
 
     async def async_added_to_hass(self) -> None:
@@ -374,11 +395,60 @@ class TankUsageTrackerSensor(TankFillBaseSensor, RestoreSensor):
                 self._sensor_price = last_data.sensor_price
                 for cost_sensor in self._cost_sensors.values():
                     cost_sensor.update_price(self._sensor_price)
+            if last_data is not None:
+                self._check_depth_sensor_change(last_data.depth_sensor)
+
+    def _check_depth_sensor_change(self, stored_depth_sensor: str | None) -> None:
+        """Make the next reading a start point if the depth sensor changed.
+
+        Data from version 1.2.1 and earlier has no depth sensor. Then the
+        integration cannot know if the sensor changed, and does nothing.
+        """
+        if (
+            stored_depth_sensor is not None
+            and self._depth_sensor_id is not None
+            and stored_depth_sensor != self._depth_sensor_id
+        ):
+            _LOGGER.info(
+                "Depth sensor changed from %s to %s. The next reading is a start point",
+                stored_depth_sensor,
+                self._depth_sensor_id,
+            )
+            self._start_point_pending = True
+
+    @callback
+    def reset_history(self) -> None:
+        """Remove all readings, the last refill and the captured price.
+
+        The last known volume becomes the first reading, as a start point.
+        The cost sensors go back to the manual price, or the live price.
+        """
+        self._history = UsageHistory()
+        self._last_refill = None
+        self._sensor_price = None
+        self._start_point_pending = False
+        for cost_sensor in self._cost_sensors.values():
+            cost_sensor.reset_price()
+        if self._refill_sensor is not None:
+            self._refill_sensor.clear_refill()
+        if self._last_volume is not None:
+            self._history.add_reading(
+                dt_util.now(), self._last_volume, start_point=True
+            )
+        else:
+            # With no known volume, the next reading is the start point.
+            self._start_point_pending = True
+        self._recalculate()
 
     @callback
     def update_usage(self, volume: float) -> None:
         """Record a new volume reading and recalculate all sensors."""
-        refill = self._history.add_reading(dt_util.now(), volume)
+        self._last_volume = volume
+        start_point = self._start_point_pending
+        self._start_point_pending = False
+        refill = self._history.add_reading(
+            dt_util.now(), volume, start_point=start_point
+        )
         if refill is not None:
             self._last_refill = refill
             if self._refill_sensor is not None:
@@ -495,10 +565,15 @@ class TankPeriodCostSensor(TankFillBaseSensor):
         self._attr_unique_id = f"{entry.entry_id}_{id_suffix}"
         self._attr_translation_key = translation_key
         self._price_per_litre = price_per_litre
+        self._manual_price = price_per_litre
 
     def update_price(self, new_price: float) -> None:
         """Update the price per litre used for cost calculations."""
         self._price_per_litre = new_price
+
+    def reset_price(self) -> None:
+        """Go back to the manual price per litre."""
+        self._price_per_litre = self._manual_price
 
     @callback
     def set_value(self, usage: float) -> None:

@@ -484,3 +484,117 @@ class TestStateWriteBeforeAdd:
             tracker.update_usage(490.0)
 
         assert sensors["weekly"]._attr_native_value == 10.0
+
+
+class TestDepthSensorChange:
+    """Test the start point after a change of the depth sensor."""
+
+    def _tracker(self, depth_sensor_id="sensor.new_depth"):
+        tracker, sensors = _make_sensors()
+        tracker._depth_sensor_id = depth_sensor_id
+        return tracker, sensors
+
+    def test_changed_sensor_makes_next_reading_a_start_point(self):
+        tracker, sensors = self._tracker()
+        with patch("custom_components.tankfill.sensor.dt_util") as mock_dt:
+            mock_dt.now.return_value = _fake_now(days_ago=2)
+            tracker.update_usage(330.0)
+            tracker._check_depth_sensor_change("sensor.old_depth")
+            mock_dt.now.return_value = _fake_now(days_ago=1)
+            tracker.update_usage(151.0)  # first reading from the new sensor
+            mock_dt.now.return_value = _fake_now()
+            tracker.update_usage(147.0)
+
+        assert sensors["weekly"]._attr_native_value == pytest.approx(4.0)
+        assert tracker._last_refill is None
+
+    def test_changed_sensor_does_not_record_a_refill(self):
+        tracker, sensors = self._tracker()
+        with patch("custom_components.tankfill.sensor.dt_util") as mock_dt:
+            mock_dt.now.return_value = _fake_now(days_ago=1)
+            tracker.update_usage(151.0)
+            tracker._check_depth_sensor_change("sensor.old_depth")
+            mock_dt.now.return_value = _fake_now()
+            tracker.update_usage(900.0)
+
+        assert tracker._last_refill is None
+        assert sensors["weekly"]._attr_native_value == 0.0
+
+    def test_same_sensor_records_usage(self):
+        tracker, sensors = self._tracker()
+        with patch("custom_components.tankfill.sensor.dt_util") as mock_dt:
+            mock_dt.now.return_value = _fake_now(days_ago=1)
+            tracker.update_usage(330.0)
+            tracker._check_depth_sensor_change("sensor.new_depth")
+            mock_dt.now.return_value = _fake_now()
+            tracker.update_usage(320.0)
+
+        assert sensors["weekly"]._attr_native_value == pytest.approx(10.0)
+
+    def test_old_data_without_depth_sensor_records_usage(self):
+        tracker, sensors = self._tracker()
+        with patch("custom_components.tankfill.sensor.dt_util") as mock_dt:
+            mock_dt.now.return_value = _fake_now(days_ago=1)
+            tracker.update_usage(330.0)
+            tracker._check_depth_sensor_change(None)
+            mock_dt.now.return_value = _fake_now()
+            tracker.update_usage(320.0)
+
+        assert sensors["weekly"]._attr_native_value == pytest.approx(10.0)
+
+
+class TestResetHistory:
+    """Test the reset of the usage history."""
+
+    def test_reset_removes_usage_refill_and_captured_price(self):
+        tracker, sensors = _make_sensors(price=0.62, price_sensor_id="sensor.oil_price")
+        tracker.hass = _make_fake_hass("0.72")
+        with patch("custom_components.tankfill.sensor.dt_util") as mock_dt:
+            mock_dt.now.return_value = _fake_now(days_ago=3)
+            tracker.update_usage(400.0)
+            mock_dt.now.return_value = _fake_now(days_ago=2)
+            tracker.update_usage(600.0)  # refill, captures 0.72
+            mock_dt.now.return_value = _fake_now(days_ago=1)
+            tracker.update_usage(420.0)  # 180 L of false usage
+            tracker.hass = _make_fake_hass("0.86")
+            mock_dt.now.return_value = _fake_now()
+            tracker.reset_history()
+
+        assert sensors["weekly"]._attr_native_value == 0.0
+        assert tracker._last_refill is None
+        assert sensors["refill"]._attr_native_value is None
+        assert tracker._sensor_price is None
+        for key in ("daily", "weekly", "monthly", "yearly"):
+            assert sensors[f"{key}_cost"]._price_per_litre == 0.86
+
+    def test_reset_keeps_current_volume_as_start_point(self):
+        tracker, sensors = _make_sensors()
+        with patch("custom_components.tankfill.sensor.dt_util") as mock_dt:
+            mock_dt.now.return_value = _fake_now(days_ago=2)
+            tracker.update_usage(330.0)
+            mock_dt.now.return_value = _fake_now(days_ago=1)
+            tracker.update_usage(151.0)
+            tracker.reset_history()
+            mock_dt.now.return_value = _fake_now()
+            tracker.update_usage(145.0)
+
+        assert sensors["weekly"]._attr_native_value == pytest.approx(6.0)
+
+    def test_reset_without_price_sensor_uses_manual_price(self):
+        tracker, sensors = _make_sensors(price=0.62)
+        with patch("custom_components.tankfill.sensor.dt_util") as mock_dt:
+            mock_dt.now.return_value = _fake_now()
+            tracker.update_usage(151.0)
+            tracker.reset_history()
+
+        for key in ("daily", "weekly", "monthly", "yearly"):
+            assert sensors[f"{key}_cost"]._price_per_litre == 0.62
+
+    def test_reset_before_any_reading_makes_next_reading_a_start_point(self):
+        tracker, sensors = _make_sensors()
+        with patch("custom_components.tankfill.sensor.dt_util") as mock_dt:
+            mock_dt.now.return_value = _fake_now()
+            tracker.reset_history()
+            assert tracker._start_point_pending is True
+            tracker.update_usage(151.0)
+        assert tracker._start_point_pending is False

@@ -21,6 +21,8 @@ The integration creates the following sensors under a single **Oil Tank** device
 | Yearly Cost         | GBP  | Cost of oil consumed in the last 365 days                    |
 | Last Refill         | —    | Timestamp of the most recent refill detection                |
 
+The device also has a **Reset usage history** button. See [Reset the usage history](#reset-the-usage-history).
+
 Usage and cost sensors use **rolling windows** — they always reflect consumption over the last 7/30/365 days rather than resetting at fixed intervals.
 
 Refills are automatically detected when the tank volume increases significantly. The **Last Refill** sensor records the timestamp and includes the volume before, volume after, and litres added as state attributes.
@@ -70,7 +72,13 @@ A new sensor, or a sensor that you pair again, can have a new entity ID. To use 
 2. Open the menu of the entry and select **Reconfigure**.
 3. Select the new depth sensor.
 
-The tank dimensions, the usage history and the refill data do not change. Change the sensor when the two sensors show approximately the same distance. A large difference between the two readings can show as usage or as a refill.
+The tank dimensions, the usage history and the refill data do not change. The first reading from the new sensor is a start point. Tank Fill does not compare it with the last reading from the old sensor, so the change does not show as usage or as a refill.
+
+### Reset the usage history
+
+The **Reset usage history** button on the **Oil Tank** device removes all readings, the last refill and the captured price. The current volume becomes the first reading. Use the button when the history is not correct, for example after readings from a different tank.
+
+**Caution:** You cannot undo the reset.
 
 ### Price sensor
 
